@@ -413,7 +413,7 @@ export default function AIAssistant({ isSpeaking, lastMessage, lastIntent, budge
         particles2.rotation.y = -t * 0.022
 
         // Cinematic camera sway
-        camera.position.x = Math.sin(t * 0.07) * 0.9
+        camera.position.x = Math.sin(t * 0.07) * 0.2
         camera.position.y = 1.4 + Math.sin(t * 0.055) * 0.22
         camera.lookAt(0, 0.8, 0)
 
@@ -483,10 +483,11 @@ export default function AIAssistant({ isSpeaking, lastMessage, lastIntent, budge
         } else {
           // IDLE walk
           const w2 = t * 0.32
-          bot.root.position.set(Math.sin(w2)*2.0, Math.sin(t*1.7)*0.06, Math.sin(w2*2)*0.5)
+          const horizontalRange = Math.min(0.55, Math.max(0.2, camera.aspect * 0.35))
+          bot.root.position.set(Math.sin(w2)*horizontalRange, Math.sin(t*1.7)*0.06, Math.sin(w2*2)*0.25)
           
           if (!isDragging) {
-            const dx = Math.cos(w2)*2.0; const dz = Math.cos(w2*2)*1.0
+            const dx = Math.cos(w2)*horizontalRange; const dz = Math.cos(w2*2)*0.5
             targetRootRotY = Math.atan2(dx, dz) + Math.PI
             bot.root.rotation.y += (targetRootRotY - bot.root.rotation.y) * 0.1
           } else {

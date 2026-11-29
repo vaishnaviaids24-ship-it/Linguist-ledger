@@ -147,6 +147,7 @@ export default function ChatConsole({ onTransactionSaved }) {
   const [input, setInput]         = useState('')
   const [loading, setLoading]     = useState(false)
   const [recording, setRecording] = useState(false)
+  const [speechNotice, setSpeechNotice] = useState(null)
   const msgsRef  = useRef(null)
   const inputRef = useRef(null)
   const mediaRef = useRef(null)
@@ -154,6 +155,10 @@ export default function ChatConsole({ onTransactionSaved }) {
 
   // Persist to sessionStorage
   useEffect(() => { saveMessages(messages) }, [messages])
+
+  useEffect(() => () => {
+    mediaRef.current?.abort?.()
+  }, [])
 
   // Auto-scroll
   useEffect(() => {
@@ -218,25 +223,86 @@ export default function ChatConsole({ onTransactionSaved }) {
   }
 
   const toggleMic = () => {
-    if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
-      alert('Speech recognition not supported. Try Chrome.')
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      setSpeechNotice({ message: 'Speech recognition is not supported in this browser. Try Chrome or Edge.', error: true })
       return
     }
-    if (recording) { mediaRef.current?.stop(); setRecording(false); return }
-    const SR  = window.SpeechRecognition || window.webkitSpeechRecognition
-    const rec = new SR()
-    rec.lang  = 'en-IN'
-    rec.interimResults = false
-    rec.onresult = e => {
-      const t = e.results[0][0].transcript
-      setInput(t); setRecording(false)
-      setTimeout(() => send(t), 200)
+    if (!window.isSecureContext && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+      setSpeechNotice({ message: 'Microphone access requires a secure HTTPS connection.', error: true })
+      return
     }
-    rec.onerror = () => setRecording(false)
-    rec.onend   = () => setRecording(false)
-    rec.start()
+    if (recording) {
+      setSpeechNotice({ message: 'Listening stopped.', error: false })
+      mediaRef.current?.stop()
+      setRecording(false)
+      return
+    }
+
+    const rec = new SpeechRecognition()
+    rec.lang = 'en-IN'
+    rec.interimResults = false
+    rec.maxAlternatives = 1
+    rec.onstart = () => {
+      setRecording(true)
+      setSpeechNotice({ message: 'Listening… speak now.', error: false })
+    }
+    rec.onresult = event => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim()
+      if (!transcript) {
+        setSpeechNotice({ message: 'No speech was detected. Tap the microphone and try again.', error: true })
+        return
+      }
+      setInput(transcript)
+      setSpeechNotice({ message: 'Transcript ready. Review it, then send.', error: false })
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.style.height = 'auto'
+          inputRef.current.style.height = Math.min(inputRef.current.scrollHeight, 100) + 'px'
+        }
+      })
+    }
+    rec.onerror = event => {
+      const messages = {
+        'audio-capture': 'No microphone was found. Connect a microphone and try again.',
+        'network': 'Speech recognition could not reach its service. Check your internet connection.',
+        'no-speech': 'No speech was detected. Tap the microphone and try again.',
+        'not-allowed': 'Microphone access was denied. Allow it in your browser settings.',
+        'service-not-allowed': 'Speech recognition is blocked by this browser or device.',
+      }
+      if (event.error !== 'aborted') {
+        setSpeechNotice({
+          message: messages[event.error] || `Speech recognition failed (${event.error}).`,
+          error: true,
+        })
+      }
+      setRecording(false)
+    }
+    rec.onnomatch = () => {
+      setSpeechNotice({ message: 'I could not recognize that speech. Try again.', error: true })
+    }
+    rec.onend = () => {
+      setRecording(false)
+      mediaRef.current = null
+      setSpeechNotice(current => current?.message === 'Listening… speak now.'
+        ? { message: 'No speech was captured. Tap the microphone and try again.', error: true }
+        : current)
+    }
     mediaRef.current = rec
+    setSpeechNotice({ message: 'Starting microphone…', error: false })
     setRecording(true)
+    try {
+      rec.start()
+    } catch (error) {
+      mediaRef.current = null
+      setRecording(false)
+      setSpeechNotice({
+        message: error.name === 'NotAllowedError'
+          ? 'Microphone access was denied. Allow it in your browser settings.'
+          : `Could not start speech recognition (${error.name}).`,
+        error: true,
+      })
+    }
   }
 
   const clearChat = () => {
@@ -274,6 +340,11 @@ export default function ChatConsole({ onTransactionSaved }) {
       </div>
 
       {/* ── Input Row ── */}
+      {speechNotice && (
+        <div className={`speech-status${speechNotice.error ? ' error' : ''}`} role="status" aria-live="polite">
+          {speechNotice.message}
+        </div>
+      )}
       <div className="chat-input-row">
         <textarea
           ref={inputRef}
