@@ -1,0 +1,3562 @@
+Below is a complete local Classic ASP starter codebase matching your specification. It uses only Classic ASP, HTML5/CSS3, and Oracle OLE DB through ADO—no NuGet/npm/package dependencies.
+
+> **Important:** because your actual HAL Oracle schema, table names, credentials, and stored procedures were not provided, the SQL uses an example `AUDIT_LOGS` table. Change the marked schema/table/column names in `nlp_auditor.asp` and `index.asp` to match your database.
+
+### Project structure
+
+```text
+HAL-NLP-Auditor/
+│
+├── assets/
+│   └── hal_logo.png
+│
+├── db_config.asp
+├── header.inc
+├── index.asp
+├── nlp_auditor.asp
+└── styles.css
+```
+
+### `db_config.asp`
+
+```asp
+<%
+'===========================================================
+' HAL NLP Automated Auditor
+' db_config.asp
+'
+' Oracle ADO/OLE DB database configuration.
+' Update the values below for your local Oracle environment.
+'===========================================================
+
+Option Explicit
+
+Const DB_PROVIDER = "OraOLEDB.Oracle"
+
+'-----------------------------------------------------------
+' Oracle connection settings
+'-----------------------------------------------------------
+Const DB_HOST     = "localhost"
+Const DB_PORT     = "1521"
+Const DB_SERVICE  = "ORCL"
+Const DB_USERNAME = "HAL_AUDITOR"
+Const DB_PASSWORD = "CHANGE_ME"
+
+'-----------------------------------------------------------
+' Build Oracle connection string
+'-----------------------------------------------------------
+Function BuildConnectionString()
+
+    Dim dataSource
+
+    dataSource = "(DESCRIPTION=" & _
+                 "(ADDRESS=(PROTOCOL=TCP)" & _
+                 "(HOST=" & DB_HOST & ")" & _
+                 "(PORT=" & DB_PORT & "))" & _
+                 "(CONNECT_DATA=(SERVICE_NAME=" & DB_SERVICE & ")))"
+
+    BuildConnectionString = _
+        "Provider=" & DB_PROVIDER & ";" & _
+        "Data Source=" & dataSource & ";" & _
+        "User ID=" & DB_USERNAME & ";" & _
+        "Password=" & DB_PASSWORD & ";" & _
+        "Persist Security Info=False;"
+
+End Function
+
+
+'-----------------------------------------------------------
+' Open Oracle connection
+'
+' Returns:
+'   ADODB.Connection object when successful
+'   Nothing when connection fails
+'
+' Error details are returned through ByRef errorMessage.
+'-----------------------------------------------------------
+Function OpenOracleConnection(ByRef errorMessage)
+
+    Dim conn
+
+    errorMessage = ""
+
+    On Error Resume Next
+
+    Set conn = Server.CreateObject("ADODB.Connection")
+
+    If Err.Number <> 0 Then
+        errorMessage = "Unable to create ADO connection object: " & Err.Description
+        Err.Clear
+
+        Set OpenOracleConnection = Nothing
+        Exit Function
+    End If
+
+    conn.ConnectionTimeout = 15
+    conn.CommandTimeout = 60
+
+    conn.Open BuildConnectionString()
+
+    If Err.Number <> 0 Then
+        errorMessage = "Oracle connection failed: " & Err.Description
+        Err.Clear
+
+        Set conn = Nothing
+        Set OpenOracleConnection = Nothing
+        Exit Function
+    End If
+
+    On Error GoTo 0
+
+    Set OpenOracleConnection = conn
+
+End Function
+
+
+'-----------------------------------------------------------
+' HTML encoding helper
+'-----------------------------------------------------------
+Function HtmlEncode(ByVal value)
+
+    If IsNull(value) Then
+        HtmlEncode = ""
+    Else
+        HtmlEncode = Server.HTMLEncode(CStr(value))
+    End If
+
+End Function
+
+
+'-----------------------------------------------------------
+' SQL-safe string helper.
+'
+' This is NOT a substitute for ADO parameters.
+' Prefer parameters whenever possible.
+'-----------------------------------------------------------
+Function SqlQuote(ByVal value)
+
+    If IsNull(value) Then
+        SqlQuote = "NULL"
+    Else
+        SqlQuote = "'" & Replace(CStr(value), "'", "''") & "'"
+    End If
+
+End Function
+
+
+'-----------------------------------------------------------
+' Close an ADO object safely
+'-----------------------------------------------------------
+Sub CloseAdoObject(ByRef obj)
+
+    On Error Resume Next
+
+    If Not obj Is Nothing Then
+        If obj.State <> 0 Then
+            obj.Close
+        End If
+    End If
+
+    Set obj = Nothing
+
+    On Error GoTo 0
+
+End Sub
+%>
+```
+
+### `header.inc`
+
+```asp
+<%
+'===========================================================
+' HAL NLP Automated Auditor
+' Reusable application header
+'===========================================================
+
+Dim currentPage
+currentPage = LCase(Request.ServerVariables("SCRIPT_NAME"))
+%>
+
+<header class="site-header">
+
+    <div class="header-main">
+
+        <div class="brand">
+
+            <a href="index.asp" class="brand-link">
+
+                <div class="logo-wrapper">
+                    <img
+                        src="assets/hal_logo.png"
+                        alt="Hindustan Aeronautics Limited"
+                        class="hal-logo"
+                        onerror="this.style.display='none'; document.getElementById('logoFallback').style.display='flex';"
+                    />
+
+                    <div id="logoFallback" class="logo-fallback">
+                        HAL
+                    </div>
+                </div>
+
+                <div class="brand-text">
+                    <span class="brand-title">HINDUSTAN AERONAUTICS LIMITED</span>
+                    <span class="brand-subtitle">NLP AUTOMATED AUDITOR</span>
+                </div>
+
+            </a>
+
+        </div>
+
+
+        <div class="system-status">
+
+            <div class="status-item">
+                <span class="status-dot status-online"></span>
+                <span>System Online</span>
+            </div>
+
+            <div class="status-item">
+                <span class="status-dot status-database"></span>
+                <span>Oracle DB</span>
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <nav class="main-navigation">
+
+        <div class="nav-inner">
+
+            <a
+                href="index.asp"
+                class="nav-link <% If InStr(currentPage, "index.asp") > 0 Then Response.Write("active") End If %>"
+            >
+                Dashboard
+            </a>
+
+            <a
+                href="nlp_auditor.asp"
+                class="nav-link <% If InStr(currentPage, "nlp_auditor.asp") > 0 Then Response.Write("active") End If %>"
+            >
+                NLP Auditor
+            </a>
+
+            <span class="nav-spacer"></span>
+
+            <span class="classification-label">
+                INTERNAL AUDIT SYSTEM
+            </span>
+
+        </div>
+
+    </nav>
+
+</header>
+```
+
+### `index.asp`
+
+```asp
+<%
+'===========================================================
+' HAL NLP Automated Auditor
+' index.asp
+' Dashboard
+'===========================================================
+
+Option Explicit
+
+Response.Buffer = True
+
+%>
+
+<!--#include file="db_config.asp"-->
+
+<%
+Dim conn
+Dim rs
+Dim dbError
+
+Dim totalAudits
+Dim compliantAudits
+Dim flaggedAudits
+Dim averageScore
+
+Dim sql
+
+totalAudits = 0
+compliantAudits = 0
+flaggedAudits = 0
+averageScore = 0
+
+Set conn = OpenOracleConnection(dbError)
+
+If Not conn Is Nothing Then
+
+    On Error Resume Next
+
+    '-------------------------------------------------------
+    ' IMPORTANT:
+    ' Replace AUDIT_LOGS and column names with your schema.
+    '-------------------------------------------------------
+
+    sql = "SELECT " & _
+          "COUNT(*) AS TOTAL_AUDITS, " & _
+          "NVL(SUM(CASE WHEN COMPLIANCE_STATUS = 'COMPLIANT' THEN 1 ELSE 0 END), 0) AS COMPLIANT_AUDITS, " & _
+          "NVL(SUM(CASE WHEN COMPLIANCE_STATUS = 'FLAGGED' THEN 1 ELSE 0 END), 0) AS FLAGGED_AUDITS, " & _
+          "NVL(AVG(COMPLIANCE_SCORE), 0) AS AVG_SCORE " & _
+          "FROM AUDIT_LOGS"
+
+    Set rs = conn.Execute(sql)
+
+    If Err.Number = 0 Then
+
+        If Not rs.EOF Then
+
+            totalAudits = rs("TOTAL_AUDITS")
+            compliantAudits = rs("COMPLIANT_AUDITS")
+            flaggedAudits = rs("FLAGGED_AUDITS")
+            averageScore = rs("AVG_SCORE")
+
+        End If
+
+        rs.Close
+        Set rs = Nothing
+
+    Else
+
+        dbError = "Dashboard query failed: " & Err.Description
+        Err.Clear
+
+    End If
+
+    On Error GoTo 0
+
+
+    '-------------------------------------------------------
+    ' Recent audit records
+    '-------------------------------------------------------
+
+    On Error Resume Next
+
+    sql = "SELECT * FROM (" & _
+          "SELECT " & _
+          "AUDIT_ID, " & _
+          "AUDIT_DATE, " & _
+          "DEPARTMENT, " & _
+          "STATUS, " & _
+          "COMPLIANCE_SCORE, " & _
+          "COMPLIANCE_STATUS, " & _
+          "FLAG_DESCRIPTION " & _
+          "FROM AUDIT_LOGS " & _
+          "ORDER BY AUDIT_DATE DESC" & _
+          ") WHERE ROWNUM <= 10"
+
+    Set rs = conn.Execute(sql)
+
+    If Err.Number <> 0 Then
+        dbError = "Recent audit query failed: " & Err.Description
+        Err.Clear
+    End If
+
+    On Error GoTo 0
+
+Else
+
+    Set rs = Nothing
+
+End If
+%>
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="utf-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1"
+    >
+
+    <title>HAL NLP Automated Auditor - Dashboard</title>
+
+    <link
+        rel="stylesheet"
+        type="text/css"
+        href="styles.css"
+    >
+
+</head>
+
+
+<body>
+
+<!--#include file="header.inc"-->
+
+
+<main class="page-container">
+
+    <section class="page-heading">
+
+        <div>
+            <span class="eyebrow">AUDIT OPERATIONS</span>
+            <h1>Compliance Dashboard</h1>
+            <p>
+                Centralized monitoring of automated audit activity,
+                compliance scores and flagged records.
+            </p>
+        </div>
+
+        <a
+            href="nlp_auditor.asp"
+            class="button button-primary"
+        >
+            Launch NLP Auditor
+        </a>
+
+    </section>
+
+
+    <% If dbError <> "" Then %>
+
+        <div class="alert alert-warning">
+
+            <strong>Database Notice</strong>
+
+            <span>
+                <%=HtmlEncode(dbError)%>
+            </span>
+
+            <span class="alert-detail">
+                Verify the Oracle connection configuration in
+                <code>db_config.asp</code>.
+            </span>
+
+        </div>
+
+    <% End If %>
+
+
+    <section class="metrics-grid">
+
+        <article class="metric-card">
+
+            <div class="metric-label">
+                TOTAL AUDITS
+            </div>
+
+            <div class="metric-value">
+                <%=FormatNumber(totalAudits, 0)%>
+            </div>
+
+            <div class="metric-caption">
+                Records processed
+            </div>
+
+        </article>
+
+
+        <article class="metric-card metric-success">
+
+            <div class="metric-label">
+                COMPLIANT
+            </div>
+
+            <div class="metric-value">
+                <%=FormatNumber(compliantAudits, 0)%>
+            </div>
+
+            <div class="metric-caption">
+                No compliance exceptions
+            </div>
+
+        </article>
+
+
+        <article class="metric-card metric-warning">
+
+            <div class="metric-label">
+                FLAGGED
+            </div>
+
+            <div class="metric-value">
+                <%=FormatNumber(flaggedAudits, 0)%>
+            </div>
+
+            <div class="metric-caption">
+                Requires review
+            </div>
+
+        </article>
+
+
+        <article class="metric-card metric-score">
+
+            <div class="metric-label">
+                AVG. SCORE
+            </div>
+
+            <div class="metric-value">
+                <%=FormatNumber(averageScore, 1)%>%
+            </div>
+
+            <div class="metric-caption">
+                Overall compliance
+            </div>
+
+        </article>
+
+    </section>
+
+
+    <section class="content-card">
+
+        <div class="card-heading">
+
+            <div>
+                <span class="eyebrow">LATEST ACTIVITY</span>
+                <h2>Recent Audit Logs</h2>
+            </div>
+
+            <a
+                href="nlp_auditor.asp"
+                class="text-link"
+            >
+                Search audit records →
+            </a>
+
+        </div>
+
+
+        <div class="table-wrapper">
+
+            <table class="data-table">
+
+                <thead>
+
+                    <tr>
+                        <th>Audit ID</th>
+                        <th>Date</th>
+                        <th>Department</th>
+                        <th>Status</th>
+                        <th>Score</th>
+                        <th>Compliance</th>
+                        <th>Flag</th>
+                    </tr>
+
+                </thead>
+
+                <tbody>
+
+                <%
+                If Not rs Is Nothing Then
+
+                    If rs.EOF Then
+                %>
+
+                        <tr>
+                            <td colspan="7" class="empty-state">
+                                No audit records found.
+                            </td>
+                        </tr>
+
+                <%
+                    Else
+
+                        Do Until rs.EOF
+                %>
+
+                            <tr>
+
+                                <td>
+                                    <strong>
+                                        <%=HtmlEncode(rs("AUDIT_ID"))%>
+                                    </strong>
+                                </td>
+
+                                <td>
+                                    <%=HtmlEncode(rs("AUDIT_DATE"))%>
+                                </td>
+
+                                <td>
+                                    <%=HtmlEncode(rs("DEPARTMENT"))%>
+                                </td>
+
+                                <td>
+                                    <span class="badge badge-neutral">
+                                        <%=HtmlEncode(rs("STATUS"))%>
+                                    </span>
+                                </td>
+
+                                <td>
+                                    <strong>
+                                        <%=FormatNumber(rs("COMPLIANCE_SCORE"), 1)%>%
+                                    </strong>
+                                </td>
+
+                                <td>
+
+                                    <% If UCase(CStr(rs("COMPLIANCE_STATUS"))) = "COMPLIANT" Then %>
+
+                                        <span class="badge badge-success">
+                                            Compliant
+                                        </span>
+
+                                    <% Else %>
+
+                                        <span class="badge badge-danger">
+                                            <%=HtmlEncode(rs("COMPLIANCE_STATUS"))%>
+                                        </span>
+
+                                    <% End If %>
+
+                                </td>
+
+                                <td>
+                                    <%=HtmlEncode(rs("FLAG_DESCRIPTION"))%>
+                                </td>
+
+                            </tr>
+
+                <%
+                            rs.MoveNext
+                        Loop
+
+                    End If
+
+                    rs.Close
+                    Set rs = Nothing
+
+                Else
+                %>
+
+                    <tr>
+                        <td colspan="7" class="empty-state">
+                            Audit data unavailable.
+                        </td>
+                    </tr>
+
+                <%
+                End If
+                %>
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+    </section>
+
+
+    <section class="quick-actions">
+
+        <div class="quick-action-card">
+
+            <div class="quick-icon">NLP</div>
+
+            <div>
+
+                <h3>Natural Language Audit</h3>
+
+                <p>
+                    Search audit records using plain-language
+                    business questions.
+                </p>
+
+            </div>
+
+            <a
+                href="nlp_auditor.asp"
+                class="button button-secondary"
+            >
+                Start
+            </a>
+
+        </div>
+
+
+        <div class="quick-action-card">
+
+            <div class="quick-icon">SQL</div>
+
+            <div>
+
+                <h3>Oracle Audit Repository</h3>
+
+                <p>
+                    Review records returned directly from the
+                    Oracle audit repository.
+                </p>
+
+            </div>
+
+            <span class="badge badge-neutral">
+                DATABASE
+            </span>
+
+        </div>
+
+    </section>
+
+</main>
+
+
+<footer class="site-footer">
+
+    <span>
+        HAL NLP Automated Auditor
+    </span>
+
+    <span>
+        Internal Enterprise Audit System
+    </span>
+
+</footer>
+
+
+<%
+Call CloseAdoObject(conn)
+%>
+
+</body>
+
+</html>
+```
+
+### `nlp_auditor.asp`
+
+```asp
+<%
+'===========================================================
+' HAL NLP Automated Auditor
+' nlp_auditor.asp
+'
+' Natural-language audit query processor.
+'===========================================================
+
+Option Explicit
+
+Response.Buffer = True
+
+%>
+
+<!--#include file="db_config.asp"-->
+
+<%
+'===========================================================
+' Configuration
+'===========================================================
+
+Const adCmdText       = 1
+Const adVarChar       = 200
+Const adDate          = 7
+Const adInteger       = 3
+Const adParamInput    = 1
+
+Dim naturalQuery
+Dim conn
+Dim rs
+Dim cmd
+
+Dim dbError
+Dim parseMessage
+
+Dim parsedDepartment
+Dim parsedStatus
+Dim parsedFromDate
+Dim parsedToDate
+
+Dim sql
+Dim rowCount
+
+naturalQuery = Trim(Request.Form("natural_query"))
+
+parsedDepartment = ""
+parsedStatus = ""
+parsedFromDate = ""
+parsedToDate = ""
+
+dbError = ""
+parseMessage = ""
+rowCount = 0
+
+
+'===========================================================
+' NLP helper functions
+'===========================================================
+
+Function ContainsText(ByVal sourceText, ByVal searchText)
+
+    ContainsText = (InStr(1, LCase(sourceText), LCase(searchText), vbTextCompare) > 0)
+
+End Function
+
+
+Function DetectDepartment(ByVal queryText)
+
+    Dim result
+
+    result = ""
+
+    '-------------------------------------------------------
+    ' Extend this list with your organization's departments
+    ' and divisions.
+    '-------------------------------------------------------
+
+    If ContainsText(queryText, "bangalore") Then
+        result = "BANGALORE"
+    ElseIf ContainsText(queryText, "bengaluru") Then
+        result = "BANGALORE"
+    ElseIf ContainsText(queryText, "hyderabad") Then
+        result = "HYDERABAD"
+    ElseIf ContainsText(queryText, "korwa") Then
+        result = "KORWA"
+    ElseIf ContainsText(queryText, "lucknow") Then
+        result = "LUCKNOW"
+    ElseIf ContainsText(queryText, "nasik") Then
+        result = "NASIK"
+    ElseIf ContainsText(queryText, "nashik") Then
+        result = "NASIK"
+    ElseIf ContainsText(queryText, "division") Then
+
+        'No exact division identified.
+
+        result = ""
+
+    End If
+
+    DetectDepartment = result
+
+End Function
+
+
+Function DetectStatus(ByVal queryText)
+
+    Dim result
+
+    result = ""
+
+    If ContainsText(queryText, "unverified") Then
+        result = "UNVERIFIED"
+    ElseIf ContainsText(queryText, "verified") Then
+        result = "VERIFIED"
+    ElseIf ContainsText(queryText, "pending") Then
+        result = "PENDING"
+    ElseIf ContainsText(queryText, "flagged") Then
+        result = "FLAGGED"
+    ElseIf ContainsText(queryText, "compliant") Then
+        result = "COMPLIANT"
+    ElseIf ContainsText(queryText, "non compliant") Then
+        result = "NON-COMPLIANT"
+    ElseIf ContainsText(queryText, "non-compliant") Then
+        result = "NON-COMPLIANT"
+    End If
+
+    DetectStatus = result
+
+End Function
+
+
+'===========================================================
+' Calculate first and last day of previous month.
+'===========================================================
+Sub GetPreviousMonth(ByRef firstDay, ByRef lastDay)
+
+    Dim currentDate
+    Dim firstCurrentMonth
+
+    currentDate = Date()
+
+    firstCurrentMonth = DateSerial(Year(currentDate), Month(currentDate), 1)
+
+    firstDay = DateAdd("m", -1, firstCurrentMonth)
+
+    lastDay = DateAdd("d", -1, firstCurrentMonth)
+
+End Sub
+
+
+'===========================================================
+' Detect basic date phrases.
+'
+' Supported examples:
+'
+'   last month
+'   previous month
+'   this month
+'   today
+'===========================================================
+Sub DetectDates(ByVal queryText, ByRef fromDate, ByRef toDate)
+
+    Dim firstDay
+    Dim lastDay
+    Dim firstCurrentMonth
+
+    fromDate = ""
+    toDate = ""
+
+
+    If ContainsText(queryText, "last month") Or _
+       ContainsText(queryText, "previous month") Then
+
+        GetPreviousMonth firstDay, lastDay
+
+        fromDate = firstDay
+        toDate = lastDay
+
+    ElseIf ContainsText(queryText, "this month") Then
+
+        firstCurrentMonth = DateSerial(Year(Date()), Month(Date()), 1)
+
+        fromDate = firstCurrentMonth
+        toDate = Date()
+
+    ElseIf ContainsText(queryText, "today") Then
+
+        fromDate = Date()
+        toDate = Date()
+
+    End If
+
+End Sub
+
+
+'===========================================================
+' Parse user query.
+'===========================================================
+Sub ParseNaturalLanguage(ByVal queryText)
+
+    DetectDepartment queryText
+    parsedDepartment = DetectDepartment(queryText)
+
+    parsedStatus = DetectStatus(queryText)
+
+    DetectDates queryText, parsedFromDate, parsedToDate
+
+End Sub
+
+
+'===========================================================
+' Execute parameterized audit query.
+'
+' IMPORTANT:
+' Replace AUDIT_LOGS and its columns with your real schema.
+'===========================================================
+If naturalQuery <> "" Then
+
+    ParseNaturalLanguage naturalQuery
+
+    If parsedDepartment = "" And _
+       parsedStatus = "" And _
+       parsedFromDate = "" And _
+       parsedToDate = "" Then
+
+        parseMessage = _
+            "No supported audit filters were identified. " & _
+            "Try specifying a division, status or date range."
+
+    Else
+
+        Set conn = OpenOracleConnection(dbError)
+
+        If Not conn Is Nothing Then
+
+            On Error Resume Next
+
+            Set cmd = Server.CreateObject("ADODB.Command")
+
+            If Err.Number <> 0 Then
+
+                dbError = "Unable to create Oracle command: " & Err.Description
+                Err.Clear
+
+            Else
+
+                Set cmd.ActiveConnection = conn
+                cmd.CommandType = adCmdText
+
+                sql = _
+                    "SELECT " & _
+                    "AUDIT_ID, " & _
+                    "AUDIT_DATE, " & _
+                    "DEPARTMENT, " & _
+                    "STATUS, " & _
+                    "COMPLIANCE_SCORE, " & _
+                    "COMPLIANCE_STATUS, " & _
+                    "FLAG_DESCRIPTION " & _
+                    "FROM AUDIT_LOGS " & _
+                    "WHERE 1 = 1 "
+
+                If parsedDepartment <> "" Then
+                    sql = sql & "AND UPPER(DEPARTMENT) = UPPER(?) "
+                End If
+
+                If parsedStatus <> "" Then
+                    sql = sql & "AND UPPER(STATUS) = UPPER(?) "
+                End If
+
+                If parsedFromDate <> "" Then
+                    sql = sql & "AND AUDIT_DATE >= ? "
+                End If
+
+                If parsedToDate <> "" Then
+                    sql = sql & "AND AUDIT_DATE < ? "
+                End If
+
+                sql = sql & _
+                    "ORDER BY AUDIT_DATE DESC"
+
+                cmd.CommandText = sql
+
+
+                '------------------------------------------------
+                ' ADO parameter handling for Oracle OLE DB.
+                '
+                ' Oracle OLE DB commonly binds positional
+                ' parameters in the order they are appended.
+                '------------------------------------------------
+
+                If parsedDepartment <> "" Then
+
+                    cmd.Parameters.Append _
+                        cmd.CreateParameter( _
+                            "p_department", _
+                            adVarChar, _
+                            adParamInput, _
+                            100, _
+                            parsedDepartment _
+                        )
+
+                End If
+
+
+                If parsedStatus <> "" Then
+
+                    cmd.Parameters.Append _
+                        cmd.CreateParameter( _
+                            "p_status", _
+                            adVarChar, _
+                            adParamInput, _
+                            50, _
+                            parsedStatus _
+                        )
+
+                End If
+
+
+                If parsedFromDate <> "" Then
+
+                    cmd.Parameters.Append _
+                        cmd.CreateParameter( _
+                            "p_from_date", _
+                            adDate, _
+                            adParamInput, _
+                            , _
+                            parsedFromDate _
+                        )
+
+                End If
+
+
+                If parsedToDate <> "" Then
+
+                    'Use exclusive upper bound for the day after
+                    'the selected end date.
+
+                    Dim exclusiveToDate
+
+                    exclusiveToDate = DateAdd("d", 1, CDate(parsedToDate))
+
+                    cmd.Parameters.Append _
+                        cmd.CreateParameter( _
+                            "p_to_date", _
+                            adDate, _
+                            adParamInput, _
+                            , _
+                            exclusiveToDate _
+                        )
+
+                End If
+
+
+                Set rs = cmd.Execute
+
+                If Err.Number <> 0 Then
+
+                    dbError = _
+                        "Oracle audit query failed: " & _
+                        Err.Description
+
+                    Err.Clear
+
+                Else
+
+                    If Not rs.EOF Then
+
+                        rs.MoveLast
+                        rowCount = rs.RecordCount
+                        rs.MoveFirst
+
+                    End If
+
+                End If
+
+            End If
+
+            On Error GoTo 0
+
+        End If
+
+    End If
+
+End If
+%>
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="utf-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1"
+    >
+
+    <title>HAL NLP Automated Auditor</title>
+
+    <link
+        rel="stylesheet"
+        type="text/css"
+        href="styles.css"
+    >
+
+</head>
+
+
+<body>
+
+<!--#include file="header.inc"-->
+
+
+<main class="page-container">
+
+    <section class="page-heading">
+
+        <div>
+
+            <span class="eyebrow">
+                NATURAL LANGUAGE PROCESSING
+            </span>
+
+            <h1>Automated Audit Search</h1>
+
+            <p>
+                Describe the audit information you need in
+                ordinary business language.
+            </p>
+
+        </div>
+
+    </section>
+
+
+    <section class="query-card">
+
+        <form
+            method="post"
+            action="nlp_auditor.asp"
+            autocomplete="off"
+        >
+
+            <label
+                for="natural_query"
+                class="form-label"
+            >
+                Natural Language Audit Query
+            </label>
+
+            <div class="query-row">
+
+                <input
+                    type="text"
+                    id="natural_query"
+                    name="natural_query"
+                    class="query-input"
+                    maxlength="500"
+                    placeholder="e.g. Show unverified inventory logs for Bangalore division from last month"
+                    value="<%=HtmlEncode(naturalQuery)%>"
+                >
+
+                <button
+                    type="submit"
+                    class="button button-primary query-button"
+                >
+                    Run Audit
+                </button>
+
+            </div>
+
+            <div class="query-help">
+
+                <strong>Examples:</strong>
+
+                <button
+                    type="button"
+                    class="example-query"
+                    onclick="setQuery('Show unverified inventory logs for Bangalore division from last month')"
+                >
+                    Unverified Bangalore inventory — last month
+                </button>
+
+                <button
+                    type="button"
+                    class="example-query"
+                    onclick="setQuery('Show flagged records for Hyderabad from this month')"
+                >
+                    Flagged Hyderabad records — this month
+                </button>
+
+                <button
+                    type="button"
+                    class="example-query"
+                    onclick="setQuery('Show compliant records for Bangalore today')"
+                >
+                    Compliant Bangalore records — today
+                </button>
+
+            </div>
+
+        </form>
+
+    </section>
+
+
+    <% If parseMessage <> "" Then %>
+
+        <div class="alert alert-info">
+
+            <strong>Query Interpretation</strong>
+
+            <span>
+                <%=HtmlEncode(parseMessage)%>
+            </span>
+
+        </div>
+
+    <% End If %>
+
+
+    <% If dbError <> "" Then %>
+
+        <div class="alert alert-danger">
+
+            <strong>Database Error</strong>
+
+            <span>
+                <%=HtmlEncode(dbError)%>
+            </span>
+
+        </div>
+
+    <% End If %>
+
+
+    <% If naturalQuery <> "" And dbError = "" And parseMessage = "" Then %>
+
+        <section class="interpretation-card">
+
+            <div class="interpretation-title">
+                QUERY INTERPRETATION
+            </div>
+
+            <div class="filter-list">
+
+                <div class="filter-item">
+
+                    <span class="filter-label">
+                        Department
+                    </span>
+
+                    <span class="filter-value">
+                        <% If parsedDepartment <> "" Then %>
+                            <%=HtmlEncode(parsedDepartment)%>
+                        <% Else %>
+                            All departments
+                        <% End If %>
+                    </span>
+
+                </div>
+
+
+                <div class="filter-item">
+
+                    <span class="filter-label">
+                        Status
+                    </span>
+
+                    <span class="filter-value">
+                        <% If parsedStatus <> "" Then %>
+                            <%=HtmlEncode(parsedStatus)%>
+                        <% Else %>
+                            All statuses
+                        <% End If %>
+                    </span>
+
+                </div>
+
+
+                <div class="filter-item">
+
+                    <span class="filter-label">
+                        From
+                    </span>
+
+                    <span class="filter-value">
+                        <% If parsedFromDate <> "" Then %>
+                            <%=FormatDateTime(parsedFromDate, vbShortDate)%>
+                        <% Else %>
+                            No start date
+                        <% End If %>
+                    </span>
+
+                </div>
+
+
+                <div class="filter-item">
+
+                    <span class="filter-label">
+                        To
+                    </span>
+
+                    <span class="filter-value">
+                        <% If parsedToDate <> "" Then %>
+                            <%=FormatDateTime(parsedToDate, vbShortDate)%>
+                        <% Else %>
+                            No end date
+                        <% End If %>
+                    </span>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <section class="content-card">
+
+            <div class="card-heading">
+
+                <div>
+
+                    <span class="eyebrow">
+                        QUERY RESULTS
+                    </span>
+
+                    <h2>
+                        Audit Records
+                    </h2>
+
+                </div>
+
+                <span class="result-count">
+                    <%=rowCount%> record(s)
+                </span>
+
+            </div>
+
+
+            <div class="table-wrapper">
+
+                <table class="data-table">
+
+                    <thead>
+
+                        <tr>
+                            <th>Audit ID</th>
+                            <th>Date</th>
+                            <th>Department</th>
+                            <th>Status</th>
+                            <th>Score</th>
+                            <th>Compliance</th>
+                            <th>Audit Flag</th>
+                        </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                    <% If rs Is Nothing Then %>
+
+                        <tr>
+
+                            <td
+                                colspan="7"
+                                class="empty-state"
+                            >
+                                No result set was returned.
+                            </td>
+
+                        </tr>
+
+                    <% ElseIf rs.EOF Then %>
+
+                        <tr>
+
+                            <td
+                                colspan="7"
+                                class="empty-state"
+                            >
+                                No audit records matched the query.
+                            </td>
+
+                        </tr>
+
+                    <% Else %>
+
+                        <%
+                        Do Until rs.EOF
+                        %>
+
+                            <tr>
+
+                                <td>
+                                    <strong>
+                                        <%=HtmlEncode(rs("AUDIT_ID"))%>
+                                    </strong>
+                                </td>
+
+                                <td>
+                                    <%=HtmlEncode(rs("AUDIT_DATE"))%>
+                                </td>
+
+                                <td>
+                                    <%=HtmlEncode(rs("DEPARTMENT"))%>
+                                </td>
+
+                                <td>
+
+                                    <% If UCase(CStr(rs("STATUS"))) = "VERIFIED" Then %>
+
+                                        <span class="badge badge-success">
+                                            Verified
+                                        </span>
+
+                                    <% ElseIf UCase(CStr(rs("STATUS"))) = "UNVERIFIED" Then %>
+
+                                        <span class="badge badge-warning">
+                                            Unverified
+                                        </span>
+
+                                    <% Else %>
+
+                                        <span class="badge badge-neutral">
+                                            <%=HtmlEncode(rs("STATUS"))%>
+                                        </span>
+
+                                    <% End If %>
+
+                                </td>
+
+
+                                <td>
+
+                                    <div class="score-cell">
+
+                                        <strong>
+                                            <%=FormatNumber(rs("COMPLIANCE_SCORE"), 1)%>%
+                                        </strong>
+
+                                        <div class="score-bar">
+
+                                            <span
+                                                class="score-fill"
+                                                style="width:<%=CLng(rs("COMPLIANCE_SCORE"))%>%"
+                                            ></span>
+
+                                        </div>
+
+                                    </div>
+
+                                </td>
+
+
+                                <td>
+
+                                    <% If UCase(CStr(rs("COMPLIANCE_STATUS"))) = "COMPLIANT" Then %>
+
+                                        <span class="badge badge-success">
+                                            Compliant
+                                        </span>
+
+                                    <% Else %>
+
+                                        <span class="badge badge-danger">
+                                            <%=HtmlEncode(rs("COMPLIANCE_STATUS"))%>
+                                        </span>
+
+                                    <% End If %>
+
+                                </td>
+
+
+                                <td>
+
+                                    <% If Trim(CStr(rs("FLAG_DESCRIPTION"))) <> "" Then %>
+
+                                        <span class="flag-text">
+                                            <%=HtmlEncode(rs("FLAG_DESCRIPTION"))%>
+                                        </span>
+
+                                    <% Else %>
+
+                                        <span class="muted-text">
+                                            No flag
+                                        </span>
+
+                                    <% End If %>
+
+                                </td>
+
+                            </tr>
+
+                        <%
+                            rs.MoveNext
+                        Loop
+                        %>
+
+                    <% End If %>
+
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </section>
+
+    <% End If %>
+
+
+    <section class="audit-notes">
+
+        <h2>Supported Query Concepts</h2>
+
+        <div class="concept-grid">
+
+            <div>
+                <strong>Locations</strong>
+                <p>
+                    Bangalore, Bengaluru, Hyderabad, Korwa,
+                    Lucknow, Nasik/Nashik
+                </p>
+            </div>
+
+            <div>
+                <strong>Statuses</strong>
+                <p>
+                    Verified, unverified, pending, flagged,
+                    compliant and non-compliant
+                </p>
+            </div>
+
+            <div>
+                <strong>Date expressions</strong>
+                <p>
+                    Today, this month, last month and previous month
+                </p>
+            </div>
+
+        </div>
+
+    </section>
+
+</main>
+
+
+<footer class="site-footer">
+
+    <span>
+        HAL NLP Automated Auditor
+    </span>
+
+    <span>
+        Internal Enterprise Audit System
+    </span>
+
+</footer>
+
+
+<script>
+
+function setQuery(value) {
+
+    var input = document.getElementById("natural_query");
+
+    if (input) {
+        input.value = value;
+        input.focus();
+    }
+
+}
+
+</script>
+
+
+<%
+Call CloseAdoObject(rs)
+Call CloseAdoObject(cmd)
+Call CloseAdoObject(conn)
+%>
+
+</body>
+
+</html>
+```
+
+### `styles.css`
+
+```css
+/* =========================================================
+   HAL NLP Automated Auditor
+   Enterprise Classic ASP UI
+   ========================================================= */
+
+
+/* =========================================================
+   Root variables
+   ========================================================= */
+
+:root {
+
+    --hal-navy: #003b63;
+    --hal-navy-dark: #002b48;
+    --hal-steel: #416b86;
+    --hal-steel-light: #e7eef3;
+
+    --hal-silver: #c6cbd0;
+    --hal-gray: #6d767d;
+    --hal-gray-light: #f3f5f6;
+
+    --hal-yellow: #f6c400;
+    --hal-yellow-dark: #c99d00;
+
+    --success: #18794e;
+    --success-bg: #e7f5ee;
+
+    --warning: #9a6900;
+    --warning-bg: #fff5d6;
+
+    --danger: #b42318;
+    --danger-bg: #fdeceb;
+
+    --info: #145a82;
+    --info-bg: #e8f3fa;
+
+    --white: #ffffff;
+    --black: #17212b;
+
+    --border: #d8dee3;
+
+    --shadow:
+        0 2px 10px rgba(0, 43, 72, 0.08);
+
+    --shadow-large:
+        0 8px 28px rgba(0, 43, 72, 0.12);
+
+}
+
+
+/* =========================================================
+   Global
+   ========================================================= */
+
+* {
+    box-sizing: border-box;
+}
+
+html {
+    min-height: 100%;
+}
+
+body {
+
+    margin: 0;
+
+    min-height: 100vh;
+
+    background:
+        #f4f6f8;
+
+    color: var(--black);
+
+    font-family:
+        "Segoe UI",
+        Arial,
+        Helvetica,
+        sans-serif;
+
+    font-size: 14px;
+
+    line-height: 1.5;
+
+}
+
+
+/* =========================================================
+   Header
+   ========================================================= */
+
+.site-header {
+
+    background:
+        var(--hal-navy-dark);
+
+    color: var(--white);
+
+    box-shadow:
+        0 2px 8px rgba(0, 0, 0, 0.16);
+
+}
+
+
+.header-main {
+
+    min-height: 86px;
+
+    max-width: 1440px;
+
+    margin: 0 auto;
+
+    padding:
+        14px 32px;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: space-between;
+
+    gap: 24px;
+
+}
+
+
+.brand-link {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 15px;
+
+    color: var(--white);
+
+    text-decoration: none;
+
+}
+
+
+.logo-wrapper {
+
+    width: 58px;
+
+    height: 58px;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: center;
+
+    background: var(--white);
+
+    border-radius: 4px;
+
+    overflow: hidden;
+
+}
+
+
+.hal-logo {
+
+    width: 100%;
+
+    height: 100%;
+
+    object-fit: contain;
+
+}
+
+
+.logo-fallback {
+
+    width: 100%;
+
+    height: 100%;
+
+    display: none;
+
+    align-items: center;
+
+    justify-content: center;
+
+    background: var(--hal-yellow);
+
+    color: var(--hal-navy-dark);
+
+    font-weight: 900;
+
+    font-size: 19px;
+
+}
+
+
+.brand-text {
+
+    display: flex;
+
+    flex-direction: column;
+
+}
+
+
+.brand-title {
+
+    font-size: 17px;
+
+    font-weight: 700;
+
+    letter-spacing: .04em;
+
+}
+
+
+.brand-subtitle {
+
+    margin-top: 2px;
+
+    color: #c9d8e3;
+
+    font-size: 11px;
+
+    font-weight: 600;
+
+    letter-spacing: .14em;
+
+}
+
+
+.system-status {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 20px;
+
+    font-size: 12px;
+
+    color: #dbe6ed;
+
+}
+
+
+.status-item {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 7px;
+
+}
+
+
+.status-dot {
+
+    width: 8px;
+
+    height: 8px;
+
+    border-radius: 50%;
+
+    display: inline-block;
+
+}
+
+
+.status-online {
+
+    background: #34c77b;
+
+    box-shadow:
+        0 0 0 3px rgba(52, 199, 123, .15);
+
+}
+
+
+.status-database {
+
+    background: var(--hal-yellow);
+
+}
+
+
+/* =========================================================
+   Navigation
+   ========================================================= */
+
+.main-navigation {
+
+    background:
+        #00243d;
+
+    border-top:
+        1px solid rgba(255,255,255,.08);
+
+}
+
+
+.nav-inner {
+
+    max-width: 1440px;
+
+    min-height: 48px;
+
+    margin: 0 auto;
+
+    padding: 0 32px;
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 4px;
+
+}
+
+
+.nav-link {
+
+    height: 48px;
+
+    padding:
+        0 18px;
+
+    display: flex;
+
+    align-items: center;
+
+    color: #d6e1e8;
+
+    text-decoration: none;
+
+    font-size: 13px;
+
+    font-weight: 600;
+
+    border-bottom: 3px solid transparent;
+
+}
+
+
+.nav-link:hover {
+
+    background:
+        rgba(255,255,255,.05);
+
+    color: var(--white);
+
+}
+
+
+.nav-link.active {
+
+    color: var(--white);
+
+    background:
+        rgba(255,255,255,.06);
+
+    border-bottom-color:
+        var(--hal-yellow);
+
+}
+
+
+.nav-spacer {
+    flex: 1;
+}
+
+
+.classification-label {
+
+    color:
+        #8fa9ba;
+
+    font-size:
+        10px;
+
+    font-weight:
+        700;
+
+    letter-spacing:
+        .13em;
+
+}
+
+
+/* =========================================================
+   Page layout
+   ========================================================= */
+
+.page-container {
+
+    width: calc(100% - 48px);
+
+    max-width: 1380px;
+
+    margin: 0 auto;
+
+    padding:
+        38px 0 60px;
+
+}
+
+
+.page-heading {
+
+    margin-bottom: 28px;
+
+    display: flex;
+
+    align-items: flex-end;
+
+    justify-content: space-between;
+
+    gap: 30px;
+
+}
+
+
+.eyebrow {
+
+    display: block;
+
+    margin-bottom: 5px;
+
+    color:
+        var(--hal-steel);
+
+    font-size:
+        10px;
+
+    font-weight:
+        800;
+
+    letter-spacing:
+        .14em;
+
+}
+
+
+h1 {
+
+    margin:
+        0 0 7px;
+
+    color:
+        var(--hal-navy-dark);
+
+    font-size:
+        32px;
+
+    line-height:
+        1.15;
+
+    font-weight:
+        700;
+
+}
+
+
+h2 {
+
+    margin: 0;
+
+    color:
+        var(--hal-navy-dark);
+
+    font-size:
+        21px;
+
+}
+
+
+h3 {
+
+    margin:
+        0 0 5px;
+
+    color:
+        var(--hal-navy-dark);
+
+}
+
+
+.page-heading p {
+
+    max-width: 750px;
+
+    margin: 0;
+
+    color:
+        var(--hal-gray);
+
+}
+
+
+/* =========================================================
+   Buttons
+   ========================================================= */
+
+.button {
+
+    display: inline-flex;
+
+    align-items: center;
+
+    justify-content: center;
+
+    min-height: 42px;
+
+    padding:
+        0 18px;
+
+    border: 0;
+
+    border-radius: 4px;
+
+    font-family: inherit;
+
+    font-size: 13px;
+
+    font-weight: 700;
+
+    text-decoration: none;
+
+    cursor: pointer;
+
+    transition:
+        background .15s ease,
+        transform .15s ease,
+        box-shadow .15s ease;
+
+}
+
+
+.button:hover {
+
+    transform:
+        translateY(-1px);
+
+}
+
+
+.button-primary {
+
+    background:
+        var(--hal-navy);
+
+    color:
+        var(--white);
+
+    box-shadow:
+        0 2px 5px rgba(0,43,72,.15);
+
+}
+
+
+.button-primary:hover {
+
+    background:
+        var(--hal-navy-dark);
+
+}
+
+
+.button-secondary {
+
+    background:
+        var(--hal-steel-light);
+
+    color:
+        var(--hal-navy);
+
+}
+
+
+.button-secondary:hover {
+
+    background:
+        #dce7ed;
+
+}
+
+
+/* =========================================================
+   Metrics
+   ========================================================= */
+
+.metrics-grid {
+
+    display: grid;
+
+    grid-template-columns:
+        repeat(4, minmax(0, 1fr));
+
+    gap: 18px;
+
+    margin-bottom: 25px;
+
+}
+
+
+.metric-card {
+
+    min-height: 150px;
+
+    padding: 22px;
+
+    background:
+        var(--white);
+
+    border:
+        1px solid var(--border);
+
+    border-top:
+        4px solid var(--hal-steel);
+
+    border-radius: 5px;
+
+    box-shadow:
+        var(--shadow);
+
+}
+
+
+.metric-success {
+    border-top-color: var(--success);
+}
+
+
+.metric-warning {
+    border-top-color: var(--hal-yellow);
+}
+
+
+.metric-score {
+    border-top-color: var(--hal-navy);
+}
+
+
+.metric-label {
+
+    color:
+        var(--hal-gray);
+
+    font-size:
+        11px;
+
+    font-weight:
+        800;
+
+    letter-spacing:
+        .08em;
+
+}
+
+
+.metric-value {
+
+    margin-top:
+        7px;
+
+    color:
+        var(--hal-navy-dark);
+
+    font-size:
+        32px;
+
+    font-weight:
+        700;
+
+}
+
+
+.metric-caption {
+
+    margin-top:
+        4px;
+
+    color:
+        #89939a;
+
+    font-size:
+        12px;
+
+}
+
+
+/* =========================================================
+   Cards
+   ========================================================= */
+
+.content-card,
+.query-card,
+.interpretation-card {
+
+    background:
+        var(--white);
+
+    border:
+        1px solid var(--border);
+
+    border-radius:
+        5px;
+
+    box-shadow:
+        var(--shadow);
+
+}
+
+
+.content-card {
+
+    overflow:
+        hidden;
+
+    margin-bottom:
+        24px;
+
+}
+
+
+.card-heading {
+
+    min-height:
+        82px;
+
+    padding:
+        19px 22px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    justify-content:
+        space-between;
+
+    gap:
+        20px;
+
+    border-bottom:
+        1px solid var(--border);
+
+}
+
+
+.text-link {
+
+    color:
+        var(--hal-navy);
+
+    font-weight:
+        700;
+
+    text-decoration:
+        none;
+
+    font-size:
+        12px;
+
+}
+
+
+.text-link:hover {
+
+    color:
+        var(--hal-steel);
+
+}
+
+
+/* =========================================================
+   Tables
+   ========================================================= */
+
+.table-wrapper {
+
+    width:
+        100%;
+
+    overflow-x:
+        auto;
+
+}
+
+
+.data-table {
+
+    width:
+        100%;
+
+    min-width:
+        850px;
+
+    border-collapse:
+        collapse;
+
+}
+
+
+.data-table th {
+
+    padding:
+        12px 16px;
+
+    background:
+        #eef2f5;
+
+    color:
+        #4b5a64;
+
+    border-bottom:
+        1px solid var(--border);
+
+    text-align:
+        left;
+
+    white-space:
+        nowrap;
+
+    font-size:
+        11px;
+
+    font-weight:
+        800;
+
+    letter-spacing:
+        .04em;
+
+}
+
+
+.data-table td {
+
+    padding:
+        13px 16px;
+
+    border-bottom:
+        1px solid #e8ecef;
+
+    color:
+        #394650;
+
+    vertical-align:
+        middle;
+
+    font-size:
+        13px;
+
+}
+
+
+.data-table tbody tr:hover {
+
+    background:
+        #f8fafb;
+
+}
+
+
+.data-table tbody tr:last-child td {
+
+    border-bottom:
+        0;
+
+}
+
+
+.empty-state {
+
+    padding:
+        45px 20px !important;
+
+    text-align:
+        center;
+
+    color:
+        #89939a !important;
+
+}
+
+
+/* =========================================================
+   Badges
+   ========================================================= */
+
+.badge {
+
+    display:
+        inline-flex;
+
+    align-items:
+        center;
+
+    min-height:
+        24px;
+
+    padding:
+        0 9px;
+
+    border-radius:
+        20px;
+
+    font-size:
+        10px;
+
+    font-weight:
+        800;
+
+    text-transform:
+        uppercase;
+
+    letter-spacing:
+        .03em;
+
+}
+
+
+.badge-success {
+
+    color:
+        var(--success);
+
+    background:
+        var(--success-bg);
+
+}
+
+
+.badge-warning {
+
+    color:
+        var(--warning);
+
+    background:
+        var(--warning-bg);
+
+}
+
+
+.badge-danger {
+
+    color:
+        var(--danger);
+
+    background:
+        var(--danger-bg);
+
+}
+
+
+.badge-neutral {
+
+    color:
+        #53616b;
+
+    background:
+        #edf0f2;
+
+}
+
+
+/* =========================================================
+   Quick actions
+   ========================================================= */
+
+.quick-actions {
+
+    display:
+        grid;
+
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+
+    gap:
+        18px;
+
+}
+
+
+.quick-action-card {
+
+    min-height:
+        115px;
+
+    padding:
+        20px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    gap:
+        17px;
+
+    background:
+        var(--white);
+
+    border:
+        1px solid var(--border);
+
+    border-radius:
+        5px;
+
+    box-shadow:
+        var(--shadow);
+
+}
+
+
+.quick-action-card p {
+
+    margin:
+        0;
+
+    color:
+        var(--hal-gray);
+
+    font-size:
+        12px;
+
+}
+
+
+.quick-icon {
+
+    width:
+        48px;
+
+    height:
+        48px;
+
+    flex:
+        0 0 48px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    justify-content:
+        center;
+
+    background:
+        var(--hal-navy);
+
+    color:
+        var(--hal-yellow);
+
+    border-radius:
+        4px;
+
+    font-size:
+        11px;
+
+    font-weight:
+        900;
+
+}
+
+
+.quick-action-card .button,
+.quick-action-card .badge {
+
+    margin-left:
+        auto;
+
+}
+
+
+/* =========================================================
+   Query form
+   ========================================================= */
+
+.query-card {
+
+    padding:
+        25px;
+
+    margin-bottom:
+        20px;
+
+    border-top:
+        4px solid var(--hal-yellow);
+
+}
+
+
+.form-label {
+
+    display:
+        block;
+
+    margin-bottom:
+        8px;
+
+    color:
+        var(--hal-navy-dark);
+
+    font-size:
+        13px;
+
+    font-weight:
+        700;
+
+}
+
+
+.query-row {
+
+    display:
+        flex;
+
+    gap:
+        10px;
+
+}
+
+
+.query-input {
+
+    min-width:
+        0;
+
+    flex:
+        1;
+
+    height:
+        46px;
+
+    padding:
+        0 14px;
+
+    background:
+        var(--white);
+
+    color:
+        var(--black);
+
+    border:
+        1px solid #bfc8ce;
+
+    border-radius:
+        4px;
+
+    outline:
+        none;
+
+    font-family:
+        inherit;
+
+    font-size:
+        14px;
+
+}
+
+
+.query-input:focus {
+
+    border-color:
+        var(--hal-steel);
+
+    box-shadow:
+        0 0 0 3px rgba(65,107,134,.12);
+
+}
+
+
+.query-button {
+
+    min-width:
+        130px;
+
+}
+
+
+.query-help {
+
+    margin-top:
+        12px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    flex-wrap:
+        wrap;
+
+    gap:
+        7px;
+
+    color:
+        var(--hal-gray);
+
+    font-size:
+        11px;
+
+}
+
+
+.example-query {
+
+    padding:
+        5px 8px;
+
+    border:
+        1px solid #d7dfe4;
+
+    border-radius:
+        3px;
+
+    background:
+        #f7f9fa;
+
+    color:
+        var(--hal-navy);
+
+    font-family:
+        inherit;
+
+    font-size:
+        11px;
+
+    cursor:
+        pointer;
+
+}
+
+
+.example-query:hover {
+
+    background:
+        var(--hal-steel-light);
+
+}
+
+
+/* =========================================================
+   Interpretation
+   ========================================================= */
+
+.interpretation-card {
+
+    margin-bottom:
+        20px;
+
+    padding:
+        20px;
+
+}
+
+
+.interpretation-title {
+
+    margin-bottom:
+        15px;
+
+    color:
+        var(--hal-steel);
+
+    font-size:
+        10px;
+
+    font-weight:
+        800;
+
+    letter-spacing:
+        .12em;
+
+}
+
+
+.filter-list {
+
+    display:
+        grid;
+
+    grid-template-columns:
+        repeat(4, minmax(0, 1fr));
+
+    gap:
+        12px;
+
+}
+
+
+.filter-item {
+
+    padding:
+        13px;
+
+    background:
+        var(--hal-gray-light);
+
+    border:
+        1px solid #e3e7ea;
+
+    border-radius:
+        4px;
+
+}
+
+
+.filter-label {
+
+    display:
+        block;
+
+    margin-bottom:
+        4px;
+
+    color:
+        #7b858c;
+
+    font-size:
+        10px;
+
+    font-weight:
+        800;
+
+    text-transform:
+        uppercase;
+
+}
+
+
+.filter-value {
+
+    color:
+        var(--hal-navy-dark);
+
+    font-weight:
+        700;
+
+}
+
+
+/* =========================================================
+   Score
+   ========================================================= */
+
+.score-cell {
+
+    min-width:
+        105px;
+
+}
+
+
+.score-bar {
+
+    width:
+        100%;
+
+    height:
+        5px;
+
+    margin-top:
+        5px;
+
+    overflow:
+        hidden;
+
+    background:
+        #e4e8ea;
+
+    border-radius:
+        4px;
+
+}
+
+
+.score-fill {
+
+    display:
+        block;
+
+    height:
+        100%;
+
+    background:
+        var(--success);
+
+    border-radius:
+        4px;
+
+}
+
+
+.flag-text {
+
+    color:
+        var(--danger);
+
+    font-size:
+        12px;
+
+}
+
+
+.muted-text {
+
+    color:
+        #929ba1;
+
+    font-size:
+        12px;
+
+}
+
+
+.result-count {
+
+    padding:
+        5px 10px;
+
+    background:
+        var(--hal-steel-light);
+
+    color:
+        var(--hal-navy);
+
+    border-radius:
+        20px;
+
+    font-size:
+        11px;
+
+    font-weight:
+        700;
+
+}
+
+
+/* =========================================================
+   Alerts
+   ========================================================= */
+
+.alert {
+
+    margin-bottom:
+        20px;
+
+    padding:
+        14px 16px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    flex-wrap:
+        wrap;
+
+    gap:
+        8px;
+
+    border:
+        1px solid transparent;
+
+    border-radius:
+        4px;
+
+    font-size:
+        13px;
+
+}
+
+
+.alert-warning {
+
+    background:
+        var(--warning-bg);
+
+    color:
+        #725000;
+
+    border-color:
+        #f0d986;
+
+}
+
+
+.alert-danger {
+
+    background:
+        var(--danger-bg);
+
+    color:
+        var(--danger);
+
+    border-color:
+        #efc5c1;
+
+}
+
+
+.alert-info {
+
+    background:
+        var(--info-bg);
+
+    color:
+        var(--info);
+
+    border-color:
+        #c9e2ef;
+
+}
+
+
+.alert-detail {
+
+    width:
+        100%;
+
+    color:
+        inherit;
+
+    opacity:
+        .8;
+
+}
+
+
+code {
+
+    padding:
+        2px 5px;
+
+    background:
+        rgba(0,0,0,.05);
+
+    border-radius:
+        3px;
+
+    font-family:
+        Consolas,
+        "Courier New",
+        monospace;
+
+}
+
+
+/* =========================================================
+   Audit notes
+   ========================================================= */
+
+.audit-notes {
+
+    margin-top:
+        25px;
+
+    padding:
+        22px;
+
+    background:
+        #eaf0f4;
+
+    border:
+        1px solid #d4dfe6;
+
+    border-radius:
+        5px;
+
+}
+
+
+.audit-notes h2 {
+
+    margin-bottom:
+        17px;
+
+    font-size:
+        17px;
+
+}
+
+
+.concept-grid {
+
+    display:
+        grid;
+
+    grid-template-columns:
+        repeat(3, minmax(0, 1fr));
+
+    gap:
+        15px;
+
+}
+
+
+.concept-grid > div {
+
+    padding:
+        15px;
+
+    background:
+        rgba(255,255,255,.65);
+
+    border:
+        1px solid #dce4e9;
+
+    border-radius:
+        4px;
+
+}
+
+
+.concept-grid strong {
+
+    color:
+        var(--hal-navy);
+
+    font-size:
+        12px;
+
+}
+
+
+.concept-grid p {
+
+    margin:
+        5px 0 0;
+
+    color:
+        var(--hal-gray);
+
+    font-size:
+        11px;
+
+}
+
+
+/* =========================================================
+   Footer
+   ========================================================= */
+
+.site-footer {
+
+    min-height:
+        60px;
+
+    padding:
+        0 32px;
+
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    justify-content:
+        space-between;
+
+    gap:
+        20px;
+
+    background:
+        var(--hal-navy-dark);
+
+    color:
+        #9db2c0;
+
+    font-size:
+        11px;
+
+}
+
+
+/* =========================================================
+   Responsive
+   ========================================================= */
+
+@media (max-width: 1000px) {
+
+    .metrics-grid {
+
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+
+    }
+
+    .filter-list {
+
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+
+    }
+
+}
+
+
+@media (max-width: 760px) {
+
+    .header-main {
+
+        padding:
+            14px 18px;
+
+    }
+
+    .system-status {
+
+        display:
+            none;
+
+    }
+
+    .nav-inner {
+
+        padding:
+            0 18px;
+
+    }
+
+    .classification-label {
+
+        display:
+            none;
+
+    }
+
+    .page-container {
+
+        width:
+            calc(100% - 28px);
+
+        padding-top:
+            25px;
+
+    }
+
+    .page-heading {
+
+        align-items:
+            flex-start;
+
+        flex-direction:
+            column;
+
+    }
+
+    h1 {
+
+        font-size:
+            27px;
+
+    }
+
+    .metrics-grid {
+
+        grid-template-columns:
+            1fr;
+
+    }
+
+    .quick-actions {
+
+        grid-template-columns:
+            1fr;
+
+    }
+
+    .query-row {
+
+        flex-direction:
+            column;
+
+    }
+
+    .query-button {
+
+        width:
+            100%;
+
+    }
+
+    .filter-list {
+
+        grid-template-columns:
+            1fr;
+
+    }
+
+    .concept-grid {
+
+        grid-template-columns:
+            1fr;
+
+    }
+
+    .site-footer {
+
+        padding:
+            15px 18px;
+
+        align-items:
+            flex-start;
+
+        flex-direction:
+            column;
+
+    }
+
+}
+
+
+@media (max-width: 500px) {
+
+    .brand-title {
+
+        font-size:
+            13px;
+
+    }
+
+    .brand-subtitle {
+
+        font-size:
+            9px;
+
+    }
+
+    .logo-wrapper {
+
+        width:
+            45px;
+
+        height:
+            45px;
+
+    }
+
+    .nav-link {
+
+        padding:
+            0 12px;
+
+        font-size:
+            12px;
+
+    }
+
+}
+```
+
+### Oracle schema expected by the sample application
+
+The application assumes an audit table approximately like this:
+
+```sql
+CREATE TABLE AUDIT_LOGS (
+    AUDIT_ID            NUMBER PRIMARY KEY,
+    AUDIT_DATE          DATE NOT NULL,
+    DEPARTMENT          VARCHAR2(100),
+    STATUS              VARCHAR2(50),
+    COMPLIANCE_SCORE    NUMBER(5,2),
+    COMPLIANCE_STATUS   VARCHAR2(50),
+    FLAG_DESCRIPTION    VARCHAR2(500)
+);
+```
+
+For example:
+
+```sql
+INSERT INTO AUDIT_LOGS (
+    AUDIT_ID,
+    AUDIT_DATE,
+    DEPARTMENT,
+    STATUS,
+    COMPLIANCE_SCORE,
+    COMPLIANCE_STATUS,
+    FLAG_DESCRIPTION
+)
+VALUES (
+    1001,
+    SYSDATE - 5,
+    'BANGALORE',
+    'UNVERIFIED',
+    72.50,
+    'FLAGGED',
+    'Inventory verification pending'
+);
+
+COMMIT;
+```
+
+### How to run it locally
+
+1. Install **Oracle Client/ODAC** containing the `OraOLEDB.Oracle` provider.
+2. Enable IIS:
+
+   * **Windows Features**
+   * **Internet Information Services**
+   * **World Wide Web Services**
+   * **Application Development Features**
+   * Enable **ASP** and **ISAPI Extensions**.
+3. Put the project in a local directory, for example:
+
+   ```text
+   C:\inetpub\wwwroot\HAL-NLP-Auditor
+   ```
+4. Update the Oracle values in `db_config.asp`:
+
+   ```asp
+   Const DB_HOST     = "localhost"
+   Const DB_PORT     = "1521"
+   Const DB_SERVICE  = "ORCL"
+   Const DB_USERNAME = "HAL_AUDITOR"
+   Const DB_PASSWORD = "your_password"
+   ```
+5. Ensure the Windows/IIS application pool is configured to support Classic ASP.
+6. Open the site through IIS/IIS Express rather than opening `index.asp` directly from the filesystem.
+7. Browse to:
+
+   ```text
+   http://localhost/HAL-NLP-Auditor/index.asp
+   ```
+
+The important architectural point is that the NLP layer **does not concatenate the user's natural-language text into SQL**. It extracts recognized filters and passes those values as ADO parameters, substantially reducing SQL-injection risk. For a real HAL deployment, the next step would be replacing the example `AUDIT_LOGS` queries with the actual Oracle views/packages and expanding the NLP parser into a controlled intent/parameter mapping layer.
