@@ -1,0 +1,21 @@
+import scala.io.StdIn
+
+object Main {
+
+  def main(args: Array[String]): Unit = {
+
+    println("Enter first number:")
+    val a = StdIn.readInt()
+
+    println("Enter second number:")
+    val b = StdIn.readInt()
+
+    if (a == 22 || b == 22 || (a + b) == 32) {
+      println(true)
+    } 
+    else {
+      println(false)
+    }
+
+  }
+}
