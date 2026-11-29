@@ -1,0 +1,11 @@
+.git
+.venv
+venv
+__pycache__
+*.py[cod]
+**/__pycache__
+**/*.py[cod]
+**/node_modules
+**/dist
+**/.env
+**/ledger.db

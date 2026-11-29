@@ -1,7 +1,12 @@
 from fastapi import APIRouter, HTTPException
 from app.models.schemas import UserCreate, UserLogin, Token, UserOut
 from app.models.database import get_db
-from app.services.auth_service import hash_password, verify_password, create_access_token
+from app.services.auth_service import (
+    create_access_token,
+    hash_password,
+    needs_rehash,
+    verify_password,
+)
 
 router = APIRouter()
 
@@ -46,8 +51,15 @@ def login(user: UserLogin):
         ).fetchone()
         if not db_user:
             raise HTTPException(401, "Invalid username or password")
-        if not verify_password(user.password, db_user["hashed_password"]):
+        stored_hash = db_user["hashed_password"]
+        if not verify_password(user.password, stored_hash):
             raise HTTPException(401, "Invalid username or password")
+        if needs_rehash(stored_hash):
+            conn.execute(
+                "UPDATE users SET hashed_password = ? WHERE id = ?",
+                (hash_password(user.password), db_user["id"])
+            )
+            conn.commit()
 
         token = create_access_token({"user_id": db_user["id"], "username": db_user["username"]})
         return Token(
